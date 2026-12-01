@@ -223,6 +223,31 @@
     cursor:pointer; text-align:center; white-space:nowrap;
   }
   .btn-primary{ background:#f2a93b; color:#2b1c00; }
+    /* ---- vendor picker ----
+       Sits on top of the form, never in it: position:absolute keeps it out of
+       the layout, and .capturing hides it so it cannot reach the screenshot. */
+    .vbox{ position:relative; display:inline-block; flex:1 1 auto; min-width:0; }
+    .vcaret{ position:absolute; right:4px; top:50%; transform:translateY(-50%);
+             font-size:10px; color:#555; cursor:pointer; padding:0 2px;
+             user-select:none; }
+    .vpanel{ display:none; position:absolute; left:0; right:0; top:100%;
+             z-index:60; max-height:260px; overflow-y:auto; background:#fff;
+             border:1px solid #999; box-shadow:0 6px 18px rgba(0,0,0,.25);
+             font-size:12px; text-align:left; }
+    .vpanel.show{ display:block; }
+    .vpanel .vitem{ padding:7px 9px; cursor:pointer; border-bottom:1px solid #eee;
+                    display:flex; justify-content:space-between; gap:10px; }
+    .vpanel .vitem:hover, .vpanel .vitem.on{ background:#fdf0d0; }
+    .vpanel .vmat{ color:#777; font-size:11px; }
+    .vpanel .vnew{ color:#1b5e20; font-weight:bold; }
+    .vpanel .vnone{ padding:7px 9px; color:#777; }
+    /* a fingertip needs a bigger target than a mouse pointer */
+    @media (hover:none) and (pointer:coarse){
+      .vpanel .vitem{ padding:12px 10px; font-size:13px; }
+      .vcaret{ padding:10px 6px; right:0; }
+    }
+    body.capturing .vpanel{ display:none !important; }
+    body.capturing .vcaret{ display:none !important; }
     .btn-done{ background:#2f6f3e !important; color:#eaf6ec !important; opacity:1 !important; }
   .btn-secondary{ background:#454c54; color:#fff; }
   .btn-danger{ background:transparent; color:#f19b9b; border:1px solid #6b3a3a !important; }
@@ -410,12 +435,13 @@
 
     <!-- JOB INFO (IQC header: Vendor/Part-Code/Insp.Date, D.O/Description, Lot Size/Category) -->
     <div class="jobinfo-row r1">
-      <div class="grp"><span class="lbl">Vendor :</span><input type="text" class="fill grow" id="vendor"
-        list="vendorList" autocomplete="off" oninput="onVendorChange()" onchange="onVendorChange()">
-        <!-- A datalist draws nothing on the page, so the printed ISO form is
-             unchanged: it only offers the supplier names as suggestions while
-             still allowing a name that is not on the list to be typed. -->
-        <datalist id="vendorList"></datalist></div>
+      <div class="grp"><span class="lbl">Vendor :</span><span class="vbox"><input type="text" class="fill grow" id="vendor"
+        autocomplete="off" oninput="onVendorType()" onchange="onVendorChange()"
+        onfocus="openVendor()" onclick="openVendor()"><span class="vcaret"
+        onmousedown="event.preventDefault()" onclick="toggleVendor()">▼</span>
+        <!-- The panel is absolutely positioned and removed while the form is
+             captured, so the printed ISO form is exactly as it was. -->
+        <div id="vendorPanel" class="vpanel"></div></span></div>
       <div class="grp"><span class="lbl">Part / Code No.:</span><input type="text" class="fill grow" id="partCode"></div>
       <div class="grp"><span class="lbl">Insp. Date :</span><input type="date" class="fill grow" id="inspDate"></div>
     </div>
@@ -690,11 +716,7 @@ async function refreshInspectors(){
 
 function buildVendorList(){
   SUPPLIERS = loadSuppliers();
-  const dl = document.getElementById('vendorList');
-  if(!dl) return;
-  dl.innerHTML = SUPPLIERS.map(s =>
-    '<option value="' + escapeHtml(s.name) + '">' +
-    (s.material ? escapeHtml(s.material) : '') + '</option>').join('');
+  if(VENDOR_OPEN) renderVendorPanel(vendorInput().value);
 }
 
 /* Refresh the cached list whenever the tablet happens to be online. A failure
@@ -710,6 +732,131 @@ async function refreshSuppliers(){
       onVendorChange();
     }
   }catch(e){}
+}
+
+/* ---------- vendor picker ----------
+   Chrome will not open a <datalist> on a press, so the list that was already
+   there was invisible to the inspector and everyone typed the name by hand.
+   That is how "smi fasteners sdn bhd" got in beside "SMI" and dropped a lot
+   out of the monthly report. This panel opens on a press, on laptop and on
+   tablet, filters as you type, and still lets a genuinely new vendor be typed
+   - which is then offered to the Supplier tab rather than left as a one-off
+   spelling. */
+let VENDOR_OPEN = false;
+
+function vendorInput(){ return document.getElementById('vendor'); }
+
+function renderVendorPanel(filter){
+  const panel = document.getElementById('vendorPanel');
+  if(!panel) return;
+  const q = String(filter || '').trim().toLowerCase();
+  const list = SUPPLIERS.filter(s => !q ||
+        String(s.name).toLowerCase().indexOf(q) >= 0);
+  let html = list.map(s =>
+      '<div class="vitem" data-name="' + escapeHtml(s.name) + '">' +
+      '<span>' + escapeHtml(s.name) + '</span>' +
+      '<span class="vmat">' + escapeHtml(s.material || '') + '</span></div>').join('');
+  const typed = String(vendorInput().value || '').trim();
+  const known = typed && SUPPLIERS.some(s =>
+      String(s.name).trim().toLowerCase() === typed.toLowerCase());
+  if(typed && !known){
+    html += '<div class="vitem vnew" data-name="' + escapeHtml(typed) + '" data-new="1">' +
+            '+ use "' + escapeHtml(typed) + '" (new supplier)</div>';
+  }
+  if(!html) html = '<div class="vnone">No supplier matches — keep typing to add a new one</div>';
+  panel.innerHTML = html;
+  Array.prototype.forEach.call(panel.querySelectorAll('.vitem'), function(el){
+    /* mousedown, not click: the field blurs first on a click and the panel
+       would be gone before the name could be read off it */
+    el.addEventListener('mousedown', function(ev){
+      ev.preventDefault();
+      pickVendor(el.getAttribute('data-name'), el.getAttribute('data-new') === '1');
+    });
+  });
+}
+
+function openVendor(){
+  if(VERIFY_ROW) return;                 /* a supervisor is not re-keying this */
+  const panel = document.getElementById('vendorPanel');
+  if(!panel) return;
+  renderVendorPanel(vendorInput().value);
+  panel.classList.add('show');
+  VENDOR_OPEN = true;
+}
+
+function closeVendor(){
+  const panel = document.getElementById('vendorPanel');
+  if(panel) panel.classList.remove('show');
+  VENDOR_OPEN = false;
+}
+
+function toggleVendor(){
+  if(VENDOR_OPEN){ closeVendor(); }
+  else { vendorInput().focus(); openVendor(); }
+}
+
+function pickVendor(name, isNew){
+  const el = vendorInput();
+  el.value = name;
+  closeVendor();
+  onVendorChange();
+  if(isNew) offerNewSupplier(name);
+}
+
+/* typing filters the list rather than closing it */
+function onVendorType(){
+  if(!VENDOR_OPEN) openVendor(); else renderVendorPanel(vendorInput().value);
+  onVendorChange();
+}
+
+document.addEventListener('mousedown', function(ev){
+  if(!VENDOR_OPEN) return;
+  const box = document.getElementById('vendorPanel');
+  if(box && !box.contains(ev.target) && ev.target !== vendorInput()) closeVendor();
+});
+document.addEventListener('keydown', function(ev){
+  if(ev.key === 'Escape' && VENDOR_OPEN) closeVendor();
+});
+
+/* A vendor typed by hand stays a one-off spelling until it reaches the
+   Supplier tab - and a vendor that is not on that tab has its lots left out of
+   the monthly report's supplier table, which is exactly what happened with
+   "smi fasteners sdn bhd" beside "SMI". So offer to add it there and then. */
+async function offerNewSupplier(name){
+  const clean = String(name || '').trim();
+  if(!clean) return;
+  if(SUPPLIERS.some(s => String(s.name).trim().toLowerCase() === clean.toLowerCase())) return;
+  const mats = Array.from(new Set(SUPPLIERS.map(s => s.material).filter(Boolean))).sort();
+  const mat = prompt('"' + clean + '" is not on the supplier list.\n\n' +
+    'Type its material so it can be added for every form:\n' + mats.join(', ') +
+    '\n\n(Cancel = use it on this form only)', '');
+  if(mat === null) return;
+  const material = String(mat).trim();
+  if(!material) return;
+
+  /* show it here straight away, so the picker and the Category tick are right
+     even if the tablet happens to be offline */
+  SUPPLIERS.push({ name: clean, material: material });
+  try{ localStorage.setItem(SUPPLIERS_KEY, JSON.stringify(SUPPLIERS)); }catch(e){}
+  onVendorChange();
+
+  setSync('adding supplier\u2026');
+  try{
+    const u = activeUrl();
+    const r = await fetch(u + (u.indexOf('?') >= 0 ? '&' : '?') + 'action=addsupplier' +
+      '&name=' + encodeURIComponent(clean) + '&material=' + encodeURIComponent(material));
+    const j = await r.json();
+    if(j && j.ok){ setSync(j.added ? 'supplier added' : 'supplier already there', 'ok'); }
+    else { setSync('supplier not added', 'bad'); }
+  }catch(e){
+    /* Offline it is on this form and in this tablet's cache, but NOT on the
+       Supplier tab - say so rather than let it look finished. */
+    setSync('supplier saved on this tablet only', 'bad');
+    alert('"' + clean + '" was used on this form, but could not be added to\n' +
+          'the supplier list because there is no connection.\n\n' +
+          'Add it to the Supplier tab of IQC Submissions Inbox, or open this\n' +
+          'form again once the tablet is back online.');
+  }
 }
 
 function materialFor(vendorName){
@@ -1323,6 +1470,57 @@ function confirmOutOfSpec(){
     'Cancel  = go back and correct the number');
 }
 
+/* ---------- is the inspection date believable? ----------
+   A lot inspected on 7 Nov went in dated 7 Oct - one wrong digit in the month.
+   Nothing could catch it: 7 Oct is a perfectly valid date, the form had no
+   reason to doubt it, and it only surfaced weeks later as a missing lot in the
+   monthly report, where the 26th-to-25th window had quietly dropped it.
+   The one thing the form does know is what day it is. An inspection dated well
+   before today is either a late entry - which happens - or a mistyped month,
+   so it asks. It never blocks: a genuine late entry still goes in. */
+const DATE_BACK_DAYS = 7;     /* quiet within a week */
+
+function dateGapDays(){
+  const el = document.getElementById('inspDate');
+  if(!el || !el.value) return null;
+  const d = new Date(el.value + 'T00:00:00');
+  if(isNaN(d.getTime())) return null;
+  const now = new Date();
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  return Math.round((today - d) / 86400000);
+}
+
+function confirmInspDate(){
+  const gap = dateGapDays();
+  if(gap === null) return true;
+  const el = document.getElementById('inspDate');
+  const shown = new Date(el.value + 'T00:00:00')
+      .toLocaleDateString('en-GB', {day:'2-digit', month:'short', year:'numeric'});
+
+  if(gap < 0){
+    return confirm('The Insp. Date is in the future:\n\n   ' + shown +
+      '\n\nThat is ' + Math.abs(gap) + ' day(s) from now.\n\n' +
+      'OK      = the date is correct, submit\n' +
+      'Cancel  = go back and correct it');
+  }
+  if(gap <= DATE_BACK_DAYS) return true;
+
+  /* The likeliest slip is the month, so show what the same day of this month
+     would be - that is usually the date they meant. */
+  const d = new Date(el.value + 'T00:00:00');
+  const now = new Date();
+  const guess = new Date(now.getFullYear(), now.getMonth(), d.getDate());
+  const guessTxt = guess.toLocaleDateString('en-GB',
+      {day:'2-digit', month:'short', year:'numeric'});
+
+  return confirm('The Insp. Date is ' + gap + ' days ago:\n\n   ' + shown +
+    '\n\nIf the month was mistyped you may have meant ' + guessTxt + '.\n' +
+    'A date in the wrong month falls outside that month\'s report and the lot ' +
+    'is not counted.\n\n' +
+    'OK      = the date is correct, submit\n' +
+    'Cancel  = go back and correct it');
+}
+
 /* ---------- one delivery, one row ----------
    Four separate taps used to be able to create a second row for the same
    delivery: a fast double tap, a tap while the "no DO" question was still
@@ -1376,7 +1574,17 @@ async function submitRecord(){
   /* Asked before anything is sent, and only on the first attempt - a photo
      retry must not interrogate the inspector a second time. confirm() blocks
      the page, so no second tap can slip past while it is open. */
+  if(!SUBMITTED && !confirmInspDate()) return;
   if(!SUBMITTED && !confirmOutOfSpec()) return;
+  /* Last chance to catch a vendor that exists nowhere but this form. Checked
+     here because an inspector can type the name and submit without ever
+     opening the picker. */
+  if(!SUBMITTED){
+    const vn = (document.getElementById('vendor').value || '').trim();
+    if(vn && !SUPPLIERS.some(s => String(s.name).trim().toLowerCase() === vn.toLowerCase())){
+      await offerNewSupplier(vn);
+    }
+  }
   /* Remind, never block. If there really is no DO the record still goes in -
      but with a reason recorded, so "no DO" is countable instead of invisible.
      The lock is taken BEFORE the question opens: Submit used to stay live
