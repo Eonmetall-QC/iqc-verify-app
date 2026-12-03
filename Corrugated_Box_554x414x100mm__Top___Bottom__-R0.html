@@ -219,6 +219,23 @@
     cursor:pointer; text-align:center; white-space:nowrap;
   }
   .btn-primary{ background:#f2a93b; color:#2b1c00; }
+    /* ---- check before submit ---- */
+    #checkBody{ font-size:13px; }
+    #checkBody table{ border-collapse:collapse; width:100%; }
+    #checkBody td{ padding:5px 6px; vertical-align:top; border-bottom:1px solid #eee; }
+    #checkBody td.k{ color:#666; white-space:nowrap; width:1%; }
+    #checkBody td.v{ font-weight:bold; }
+    #checkBody .big{ font-size:17px; letter-spacing:.5px; }
+    #checkBody .doshot{ max-width:150px; max-height:120px; border:1px solid #bbb;
+                        display:block; cursor:zoom-in; }
+    #checkBody .warnline{ color:#9a3412; font-weight:normal; }
+    #checkBody .badline{ color:#b00020; font-weight:bold; }
+    #checkBody .okline{ color:#2f6f3e; }
+    #checkBody ul{ margin:4px 0 0 16px; padding:0; font-weight:normal; }
+    @media (hover:none) and (pointer:coarse){
+      #checkBody{ font-size:14px; }
+      #checkBody .doshot{ max-width:190px; max-height:150px; }
+    }
     /* ---- vendor picker ----
        Sits on top of the form, never in it: position:absolute keeps it out of
        the layout, and .capturing hides it so it cannot reach the screenshot. */
@@ -512,15 +529,34 @@
 </div>
 
 
+<!-- One look before anything is sent. OUTSIDE #page, like the others. -->
+<div id="checkModal" class="modal">
+  <div class="modal-box">
+    <h3>Check before submitting</h3>
+    <div id="checkBody"></div>
+    <div class="modal-actions">
+      <button onclick="closeCheck(false)" class="btn-secondary">Go back</button>
+      <!-- amber, like the Submit button on the form itself: the inspector's
+           hand already knows where the action is -->
+      <button onclick="closeCheck(true)" id="btnCheckGo" class="btn-primary">Submit</button>
+    </div>
+  </div>
+</div>
+
 <!-- Supporting documents. OUTSIDE #page on purpose - see the CSS note. -->
 <div id="photoModal" class="modal">
   <div class="modal-box">
     <h3>Supporting documents</h3>
     <div class="photo-row" id="photoControls">
       <select id="photoType" title="What is this photo of?">
+        <!-- Blank on purpose. "DO" used to sit here selected, so any photo
+             taken without touching this box was filed as a DO and the missing-DO
+             reminder never fired. -->
+        <option value="">-- what is this? --</option>
         <option>DO</option><option>Mill Cert</option><option>Tech Data</option><option>Other</option>
       </select>
-      <label class="file-btn" for="photoFile">Take photo</label>
+      <label class="file-btn" for="photoFile"
+             onclick="return guardPhotoType(event)">Take photo</label>
       <!-- capture= hands off to the tablet's own camera app. getUserMedia is
            unreliable on a file:// page because the origin is opaque, so the
            permission cannot stick; this needs no permission at all. -->
@@ -1452,6 +1488,83 @@ function confirmOutOfSpec(){
     'Cancel  = go back and correct the number');
 }
 
+/* ---------- one look before anything is sent ----------
+   Submitting used to be able to ask four questions in a row - date, spec,
+   vendor, no-DO - and an inspector who is asked four times stops reading and
+   presses OK on all of them. More warnings were making this less safe.
+   So the date and spec questions are folded into one screen that also shows
+   the D/o No. beside the photographed DO, which is the one check no code can
+   do: whether the number typed is the number on the paper. Fewer interruptions
+   than before, and the one that matters is the one that is actually read. */
+let CHECK_RESOLVE = null;
+
+function describeDateGap(){
+  const gap = dateGapDays();
+  if(gap === null) return { cls:'', text:'' };
+  if(gap < 0) return { cls:'badline', text:' \u2014 ' + Math.abs(gap) + ' day(s) in the FUTURE' };
+  if(gap <= DATE_BACK_DAYS) return { cls:'', text:'' };
+  const el = document.getElementById('inspDate');
+  const dd = new Date(el.value + 'T00:00:00');
+  const now = new Date();
+  const guess = new Date(now.getFullYear(), now.getMonth(), dd.getDate());
+  return { cls:'warnline',
+           text:' \u2014 ' + gap + ' days ago. Mistyped month? You may mean ' +
+                guess.toLocaleDateString('en-GB',{day:'2-digit',month:'short',year:'numeric'}) };
+}
+
+function buildCheckBody(){
+  const val = id => (document.getElementById(id) || {}).value || '';
+  const doNo = val('doNo').trim();
+  const vend = val('vendor').trim();
+  const iso  = val('inspDate');
+  const shown = iso ? new Date(iso + 'T00:00:00')
+      .toLocaleDateString('en-GB',{day:'2-digit',month:'short',year:'numeric'}) : '(not set)';
+  const gap = describeDateGap();
+  const doPhoto = PHOTOS.find(p => p.label === 'DO');
+  const bad = outOfSpecList();
+
+  let rows = '';
+  rows += '<tr><td class="k">D/o No.</td><td class="v"><span class="big">' +
+          escapeHtml(doNo || '(blank)') + '</span></td></tr>';
+  rows += '<tr><td class="k">DO photo</td><td class="v">' +
+          (doPhoto
+            ? '<img class="doshot" src="' + doPhoto.dataUrl +
+              '" onclick="openPhotoPanel()" title="Tap to see it bigger">' +
+              '<span class="warnline">Does this number match the paper?</span>'
+            : '<span class="badline">No DO photo taken</span>') +
+          '</td></tr>';
+  rows += '<tr><td class="k">Vendor</td><td class="v">' +
+          (vend ? escapeHtml(vend) : '<span class="badline">(blank)</span>') + '</td></tr>';
+  rows += '<tr><td class="k">Insp. Date</td><td class="v">' + shown +
+          '<span class="' + gap.cls + '">' + gap.text + '</span></td></tr>';
+  rows += '<tr><td class="k">Dimensions</td><td class="v">' +
+          (bad.length
+            ? '<span class="warnline">' + bad.length +
+              (bad.length > 1 ? ' readings look' : ' reading looks') +
+              ' like a typing mistake</span><ul>' +
+              bad.slice(0,6).map(b => '<li>Sample ' + b.row + ' \u2014 ' + escapeHtml(b.name) +
+                ' = ' + escapeHtml(String(b.value)) + ' (spec ' + b.spec +
+                ', allowed ' + b.min + ' to ' + b.max + ')</li>').join('') +
+              (bad.length > 6 ? '<li>\u2026and ' + (bad.length - 6) + ' more</li>' : '') + '</ul>'
+            : '<span class="okline">nothing unusual</span>') +
+          '</td></tr>';
+  document.getElementById('checkBody').innerHTML = '<table>' + rows + '</table>';
+}
+
+function confirmBeforeSubmit(){
+  return new Promise(function(resolve){
+    buildCheckBody();
+    CHECK_RESOLVE = resolve;
+    document.getElementById('checkModal').classList.add('show');
+  });
+}
+
+function closeCheck(go){
+  document.getElementById('checkModal').classList.remove('show');
+  const r = CHECK_RESOLVE; CHECK_RESOLVE = null;
+  if(r) r(!!go);
+}
+
 /* ---------- is the inspection date believable? ----------
    A lot inspected on 7 Nov went in dated 7 Oct - one wrong digit in the month.
    Nothing could catch it: 7 Oct is a perfectly valid date, the form had no
@@ -1556,8 +1669,17 @@ async function submitRecord(){
   /* Asked before anything is sent, and only on the first attempt - a photo
      retry must not interrogate the inspector a second time. confirm() blocks
      the page, so no second tap can slip past while it is open. */
-  if(!SUBMITTED && !confirmInspDate()) return;
-  if(!SUBMITTED && !confirmOutOfSpec()) return;
+  /* One screen in place of the date and spec questions. It is async, unlike
+     the confirm() it replaces, so the lock has to be taken around it - without
+     that, a second tap during the screen would start a second submit, which is
+     the duplicate-row bug all over again. */
+  if(!SUBMITTED){
+    SUBMITTING = true; btn.disabled = true;
+    let go = false;
+    try{ go = await confirmBeforeSubmit(); }
+    finally{ SUBMITTING = false; btn.disabled = false; }
+    if(!go) return;
+  }
   /* Last chance to catch a vendor that exists nowhere but this form. Checked
      here because an inspector can type the name and submit without ever
      opening the picker. */
@@ -2490,10 +2612,29 @@ function fileToCanvas(file, extraTurn){
   });
 }
 
+/* Asked before the camera opens. Refusing the photo afterwards would mean
+   the inspector walks back to the pallet for nothing. */
+function guardPhotoType(ev){
+  const t = document.getElementById('photoType');
+  if(!t || t.value) return true;
+  if(ev && ev.preventDefault) ev.preventDefault();
+  alert('Choose what this photo is first:\n\n' +
+        '    DO  /  Mill Cert  /  Tech Data  /  Other\n\n' +
+        'This is what tells the system a DO was taken.');
+  try{ t.focus(); }catch(e){}
+  return false;
+}
+
 async function onPhotoPicked(input){
   const file = input.files && input.files[0];
-  const label = document.getElementById('photoType').value || 'Other';
-  input.value = '';                       /* so the same file can be picked twice */
+  const label = document.getElementById('photoType').value;
+  input.value = '';
+  if(!label){
+    /* The guard above normally prevents this; a keyboard or an old tab can
+       still reach the input, and a photo with no type is the whole problem. */
+    alert('Choose what this photo is first: DO, Mill Cert, Tech Data or Other.');
+    return;
+  }
   if(!file) return;
   try{
     setSync('processing photo…');
@@ -2506,6 +2647,10 @@ async function onPhotoPicked(input){
       blurry: (score !== null && score < BLUR_MIN)
     };
     PHOTOS.push(rec);
+    /* Back to blank: two photos in a row would otherwise both be filed as
+       whatever the first one was - a DO and then a mill cert, both "DO". */
+    const sel = document.getElementById('photoType');
+    if(sel) sel.value = '';
     renderPhotos(); updatePhotoChip(); setSync('ready','ok');
     if(rec.blurry){
       /* Advisory, never a block: QC is standing at the receiving door and a
