@@ -610,6 +610,38 @@ const DEFAULT_SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbzI8vjkmyzoV
    system's forms at the wrong Apps Script and the wrong inbox. */
 const SETTINGS_KEY = 'iqc_form_settings_v1';
 
+/* ---------- every request gets a deadline ----------
+   There was no timeout anywhere in this form. A stalled upload therefore never
+   settled: fetch simply waited, the chip sat on "photo 1 of 2..." forever, and
+   the form never reached "Submitted" - even though the row and the files were
+   already safely on Google. That is what happened on 4 Dec: the Inbox and
+   Drive had everything, the tablet just never heard back.
+   Google answers a POST with a redirect to a second host, so the reply leg can
+   stall long after the work is done. A deadline turns that silent hang into a
+   plain failure, and the retry path that already exists takes over. Re-sending
+   a photo replaces it on Drive rather than adding a second copy, so retrying
+   is safe. The limit is deliberately generous - a 160 KB photo over poor 4G is
+   slow but perfectly valid, and a false timeout would be worse than waiting. */
+/* a let, not a const: adjustable if a site's connection needs longer */
+let NET_TIMEOUT_MS = 120000;
+
+async function fetchT(url, opts, ms){
+  if(typeof AbortController === 'undefined') return fetch(url, opts);
+  const ctl = new AbortController();
+  const timer = setTimeout(function(){ ctl.abort(); }, ms || NET_TIMEOUT_MS);
+  try{
+    return await fetch(url, Object.assign({}, opts || {}, { signal: ctl.signal }));
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/* "no connection" and "gave up waiting" are different problems for whoever
+   has to work out what went wrong. */
+function netReason(e){
+  return (e && e.name === 'AbortError') ? 'timed out' : 'no connection';
+}
+
 function activeUrl(){
   try{
     const s = JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}');
@@ -777,7 +809,7 @@ function buildInspectorList(){ renderInspectors(loadInspectors()); }
 async function refreshInspectors(){
   try{
     const u = activeUrl();
-    const r = await fetch(u + (u.indexOf('?') >= 0 ? '&' : '?') + 'action=inspectors&_ts=' + Date.now());
+    const r = await fetchT(u + (u.indexOf('?') >= 0 ? '&' : '?') + 'action=inspectors&_ts=' + Date.now(), {}, 20000);
     const j = await r.json();
     if(j && j.ok && Array.isArray(j.inspectors) && j.inspectors.length){
       /* Show the fresh names first, cache second. Caching can throw when the
@@ -799,7 +831,7 @@ function buildVendorList(){
 async function refreshSuppliers(){
   try{
     const u = activeUrl();
-    const r = await fetch(u + (u.indexOf('?') >= 0 ? '&' : '?') + 'action=suppliers&_ts=' + Date.now());
+    const r = await fetchT(u + (u.indexOf('?') >= 0 ? '&' : '?') + 'action=suppliers&_ts=' + Date.now(), {}, 20000);
     const j = await r.json();
     if(j && j.ok && Array.isArray(j.suppliers) && j.suppliers.length){
       localStorage.setItem(SUPPLIERS_KEY, JSON.stringify(j.suppliers));
@@ -918,7 +950,7 @@ async function offerNewSupplier(name){
   setSync('adding supplier\u2026');
   try{
     const u = activeUrl();
-    const r = await fetch(u + (u.indexOf('?') >= 0 ? '&' : '?') + 'action=addsupplier' +
+    const r = await fetchT(u + (u.indexOf('?') >= 0 ? '&' : '?') + 'action=addsupplier' +
       '&name=' + encodeURIComponent(clean) + '&material=' + encodeURIComponent(material));
     const j = await r.json();
     if(j && j.ok){ setSync(j.added ? 'supplier added' : 'supplier already there', 'ok'); }
@@ -1788,7 +1820,7 @@ async function submitRecord(){
           row: row, formName: FORM_NAME, recordId: recordId,
           capturedAt: capturedAt, allowDuplicate: !!allowDup
         }));
-        const r = await fetch(URL_ + '?payload=' + payload, {method:'GET', redirect:'follow'});
+        const r = await fetchT(URL_ + '?payload=' + payload, {method:'GET', redirect:'follow'});
         const t = await r.text();
         try{ return JSON.parse(t); }
         catch(e){ throw new Error('Unexpected reply from Apps Script:\n' + t.slice(0,140)); }
@@ -1840,7 +1872,7 @@ async function submitRecord(){
       setSync('uploading image…');
       /* text/plain keeps this a simple request (no CORS preflight);
          Apps Script still reads the body from e.postData.contents */
-      const r2 = await fetch(URL_, {
+      const r2 = await fetchT(URL_, {
         method:'POST',
         headers: {'Content-Type':'text/plain;charset=utf-8'},
         redirect:'follow',
@@ -2412,7 +2444,7 @@ async function verifyAndSave(){
     const shot = await captureScreenshot();
     let confirmed = false;
     try{
-      const rv = await fetch(u, {
+      const rv = await fetchT(u, {
         method:'POST',
         headers:{ 'Content-Type':'text/plain;charset=utf-8' },
         redirect:'follow',
@@ -2511,7 +2543,7 @@ async function pollVerified(url, rowNum, tries){
   for(let i = 0; i < tries; i++){
     await new Promise(r=>setTimeout(r, 2000));
     try{
-      const r = await fetch(url + (url.indexOf('?') >= 0 ? '&' : '?') + 'action=status&rowNum=' + rowNum);
+      const r = await fetchT(url + (url.indexOf('?') >= 0 ? '&' : '?') + 'action=status&rowNum=' + rowNum, {}, 20000);
       const j = await r.json();
       if(j && j.status && /verified/i.test(j.status)) return true;
     }catch(e){}
@@ -2845,7 +2877,7 @@ async function uploadPhotos(URL_, rowNum, capturedAt, doNo, description){
     const p = PHOTOS[i];
     setSync('photo ' + (i+1) + ' of ' + PHOTOS.length + '…');
     try{
-      const r = await fetch(URL_, {
+      const r = await fetchT(URL_, {
         method:'POST',
         headers:{'Content-Type':'text/plain;charset=utf-8'},
         redirect:'follow',
@@ -2857,7 +2889,7 @@ async function uploadPhotos(URL_, rowNum, capturedAt, doNo, description){
       });
       const j = JSON.parse(await r.text());
       if(!(j && j.ok)) failed.push(p.label + ' (' + (j && j.error ? j.error : 'rejected') + ')');
-    }catch(e){ failed.push(p.label + ' (no connection)'); }
+    }catch(e){ failed.push(p.label + ' (' + netReason(e) + ')'); }
   }
   return failed;
 }
