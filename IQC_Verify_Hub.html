@@ -21,6 +21,15 @@
   .statusbar .chip.warn{ background:#b7791f; }
   .statusbar .chip.bad{ background:var(--red); }
   .statusbar .spacer{ flex:1; }
+  /* the supervisor buttons do not exist on the page until unlocked */
+  .hidden{ display:none !important; }
+  #qbar{ display:none; background:#1f3a5f; color:#fff; padding:8px 12px;
+         font-size:13px; align-items:center; gap:12px; }
+  #qbar.show{ display:flex; }
+  #qbar .grow{ flex:1; }
+  #qbar button{ background:#f2a93b; color:#2b1c00; border:0; padding:7px 14px;
+                border-radius:3px; font-weight:bold; cursor:pointer; }
+  #qbar button.stop{ background:#6b7280; color:#fff; }
   .statusbar button{
     background:#333; color:#fff; border:1px solid #555; border-radius:4px;
     padding:4px 10px; font-size:12px; cursor:pointer;
@@ -115,13 +124,22 @@
 <body>
 
 <div class="statusbar">
-  <b>IQC VERIFY</b>
+  <b id="hubTitle" onmousedown="armUnlock()" ontouchstart="armUnlock()"
+     onmouseup="cancelUnlock()" ontouchend="cancelUnlock()"
+     onmouseleave="cancelUnlock()">IQC VERIFY</b>
   <span class="chip" id="chipCount">loading…</span>
   <span class="chip" id="chipState">connecting…</span>
   <span class="spacer"></span>
+  <!-- Hidden until unlocked. Nothing about the normal Hub changes while it is
+       locked: the list, Refresh and settings behave exactly as before. -->
+  <button id="btnQueue" class="hidden" onclick="startQueue(false)">Sign queue</button>
+  <button id="btnBulk"  class="hidden" onclick="startQueue(true)">Sign all</button>
   <button onclick="load()">Refresh</button>
   <button onclick="openSettings()">&#9881;</button>
 </div>
+
+<div id="qbar"><span id="qtext">—</span><span class="grow"></span>
+  <button class="stop" onclick="stopQueue()">Stop</button></div>
 
 <div class="wrap">
   <h1>Pending verification</h1>
@@ -246,6 +264,122 @@ const FORM_FILES = {
   "QF-QC-001 IQC Wire Rod -R1": "Wire_Rod-R1.html"
 };
 
+/* ================= supervisor queue (hidden) =================
+   None of this runs unless it is unlocked, and unlocking changes nothing for
+   the inspector: Submit, the Inbox row, the Drive folder and the photos are
+   never touched by any of it. The queue drives the SAME verify that a
+   supervisor does by hand - it opens each record, the form signs it with the
+   form's own code, and the Apps Script checks the PIN on every save exactly as
+   before. The only thing saved differently is a note of HOW it was signed. */
+const UNLOCK_CODE = 'eon2027';     /* change this line to change the password */
+let UNLOCKED = false, UNLOCK_T = null;
+
+/* Long-press the "IQC VERIFY" title for 3 seconds to be asked for the code. */
+function armUnlock(){
+  if(UNLOCKED) return;
+  UNLOCK_T = setTimeout(function(){
+    const c = prompt('Supervisor code:');
+    if(c === null) return;
+    if(String(c).trim() !== UNLOCK_CODE){ alert('Not correct.'); return; }
+    UNLOCKED = true;
+    document.getElementById('btnQueue').classList.remove('hidden');
+    document.getElementById('btnBulk').classList.remove('hidden');
+    render();
+  }, 3000);
+}
+function cancelUnlock(){ if(UNLOCK_T){ clearTimeout(UNLOCK_T); UNLOCK_T = null; } }
+
+let Q = null;   /* {list, i, auto, pin, name, win, signed, failed} */
+
+async function startQueue(auto){
+  if(!UNLOCKED) return;
+  if(!RECORDS.length){ alert('Nothing is pending.'); return; }
+  const name = prompt('Your name, exactly as it is on the Supervisors tab:');
+  if(name === null || !String(name).trim()) return;
+  const pin = prompt('Your PIN (asked once for the whole run):');
+  if(pin === null || !String(pin).trim()) return;
+
+  if(auto){
+    /* Said plainly, once, before anything is signed. */
+    if(!confirm('Sign all ' + RECORDS.length + ' pending records WITHOUT opening them?\n\n' +
+                'Each one will be recorded as signed in bulk, not reviewed.\n\n' +
+                'OK = sign all      Cancel = stop')) return;
+  }
+  Q = { list: RECORDS.slice(), i: -1, handled: -1, auto: !!auto,
+        pin: String(pin).trim(), name: String(name).trim(), win: null,
+        signed: 0, failed: 0 };
+  document.getElementById('qbar').classList.add('show');
+  nextInQueue();
+}
+
+function nextInQueue(){
+  if(!Q) return;
+  Q.i++;
+  if(Q.i >= Q.list.length){ finishQueue(); return; }
+  const rec = Q.list[Q.i];
+  const file = FORM_FILES[rec.formName];
+  qStatus();
+  if(!file){ Q.failed++; nextInQueue(); return; }
+  const target = encodeURI(file) + '#verify=' + rec.rowNum + '&q=1' + (Q.auto ? '&auto=1' : '');
+  try{ if(Q.win && !Q.win.closed) Q.win.close(); }catch(e){}
+  Q.win = window.open(target, 'iqcQueue');     /* one tab, reused */
+  if(!Q.win){ alert('Allow pop-ups for this page, then start again.'); stopQueue(); }
+}
+
+function qStatus(){
+  const t = document.getElementById('qtext');
+  if(!t || !Q) return;
+  t.textContent = (Q.auto ? 'Signing all' : 'Sign queue') + ' — record ' +
+    Math.min(Q.i + 1, Q.list.length) + ' of ' + Q.list.length +
+    '  (signed ' + Q.signed + (Q.failed ? ', skipped ' + Q.failed : '') + ')';
+}
+
+window.addEventListener('message', function(ev){
+  const d = ev.data;
+  if(!d || !d.iqc || !Q) return;
+  if(d.iqc === 'ready'){
+    /* the record has loaded and is asking for the PIN */
+    try{ Q.win.postMessage({ iqc:'go', pin: Q.pin, name: Q.name, auto: Q.auto }, '*'); }catch(e){}
+    return;
+  }
+  if(d.iqc === 'verified' || d.iqc === 'error'){
+    /* Count each record ONCE and move on ONCE. A form can report twice - a
+       retry, a late message, a tab the supervisor reloads - and counting the
+       second one would advance the queue past an unsigned record. That is not
+       a tidiness point: it would leave records unsigned while the bar says
+       they were done. So: ignore anything that is not about the record now
+       open, and ignore a second report about the one that is. */
+    const cur = Q.list[Q.i];
+    if(!cur) return;
+    if(d.rowNum && Number(d.rowNum) !== Number(cur.rowNum)) return;
+    if(Q.handled === Q.i) return;
+    Q.handled = Q.i;
+    if(d.iqc === 'verified') Q.signed++; else Q.failed++;
+    qStatus();
+    setTimeout(nextInQueue, 250);
+    return;
+  }
+});
+
+function stopQueue(){
+  if(!Q) return;
+  try{ if(Q.win && !Q.win.closed) Q.win.close(); }catch(e){}
+  const done = Q.signed, skipped = Q.failed;
+  Q = null;
+  document.getElementById('qbar').classList.remove('show');
+  alert('Stopped. ' + done + ' signed' + (skipped ? ', ' + skipped + ' skipped' : '') + '.');
+  load();
+}
+
+function finishQueue(){
+  const done = Q.signed, skipped = Q.failed;
+  try{ if(Q.win && !Q.win.closed) Q.win.close(); }catch(e){}
+  Q = null;
+  document.getElementById('qbar').classList.remove('show');
+  alert(done + ' record(s) signed' + (skipped ? ', ' + skipped + ' skipped' : '') + '.');
+  load();
+}
+
 function safeGet(k){ try{ return localStorage.getItem(k); }catch(e){ return null; } }
 function safeSet(k,v){ try{ localStorage.setItem(k,v); }catch(e){} }
 function loadSettings(){
@@ -286,7 +420,7 @@ function parseDate(v){
 }
 function ageInfo(v){
   const d = parseDate(v);
-  if(!d) return { days: -1, label: '\u2014', cls: 'old' };
+  if(!d) return { days: -1, label: '—', cls: 'old' };
   const today = new Date(); today.setHours(0,0,0,0); d.setHours(0,0,0,0);
   const days = Math.round((today - d) / 86400000);
   if(days <= 0) return { days: 0, label: 'today', cls: 'new' };
@@ -328,7 +462,7 @@ async function load(){
 
   if(j === null){
     chipState.textContent = 'offline'; chipState.className = 'chip bad';
-    chipCount.textContent = '\u2014';
+    chipCount.textContent = '—';
     list.innerHTML = '<div class="err">' + esc(lastErr) + '</div>';
     return;
   }
@@ -338,14 +472,14 @@ async function load(){
      so an error is now shown as an error. */
   if(j.error || j.ok === false){
     chipState.textContent = 'script error'; chipState.className = 'chip bad';
-    chipCount.textContent = '\u2014';
+    chipCount.textContent = '—';
     list.innerHTML = '<div class="err">The IQC script answered with an error:<br><b>' +
                      esc(j.error || 'unknown') + '</b></div>';
     return;
   }
   if(!j.records){
     chipState.textContent = 'wrong endpoint'; chipState.className = 'chip bad';
-    chipCount.textContent = '\u2014';
+    chipCount.textContent = '—';
     list.innerHTML = '<div class="err">That endpoint replied, but not with a record list. ' +
                      'It is most likely the QC deployment rather than the IQC one.</div>';
     return;
