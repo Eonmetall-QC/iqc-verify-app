@@ -219,6 +219,48 @@
     cursor:pointer; text-align:center; white-space:nowrap;
   }
   .btn-primary{ background:#f2a93b; color:#2b1c00; }
+    /* ---- documents docked beside the form (queue only) ----
+       The normal overlay is unchanged; this only applies while body.docked is
+       set, which happens only in the Hub's queue. */
+    @media (min-width: 1000px){
+      body.docked #photoModal{ position:fixed; left:auto; right:0; top:0; bottom:0;
+        width:34vw; background:#f4f4f4; display:block; align-items:stretch;
+        border-left:2px solid #999; overflow-y:auto; }
+      body.docked #photoModal .modal-box{ max-width:none; width:auto; margin:0;
+        box-shadow:none; border-radius:0; min-height:100%; }
+      body.docked #page{ margin-right:35vw; }
+      body.docked .actionbar{ right:34vw; }
+      /* A 60px thumbnail with an "Open" link is no use for checking a D/o
+         number against the form - it means leaving the record, opening Drive
+         in another tab and coming back, which is exactly the trip the queue
+         exists to remove. Docked, each document is shown at the full width of
+         the panel so the number and quantity can simply be read off it. The
+         pictures are already served at 1200px wide, so there is nothing extra
+         to fetch. */
+      body.docked .photo-list{ max-height:none; }
+      body.docked .photo-list li{ display:block; padding:6px; }
+      body.docked .photo-list img.pthumb{ width:100%; height:auto; max-height:none;
+        object-fit:contain; background:#fff; }
+      body.docked .photo-list .pnm{ display:block; padding-top:5px; font-size:12px; }
+      body.docked .photo-list .pbtn{ float:right; margin-top:-22px; }
+    }
+    body.capturing.docked #photoModal{ display:none !important; }
+
+    /* ---- the DO, beside its number ----
+       Nothing can check that the number typed is the number on the paper. Only
+       a person can, and only if both are in front of them at the same time. */
+    .dobox{ position:relative; display:inline-block; flex:1 1 auto; min-width:0; }
+    .dothumb{ display:none; position:absolute; left:0; top:100%; margin-top:3px;
+              z-index:55; background:#fff; border:1px solid #888;
+              box-shadow:0 6px 18px rgba(0,0,0,.28); padding:4px; }
+    .dothumb.show{ display:block; }
+    .dothumb img{ display:block; max-width:230px; max-height:170px; }
+    .dothumb .cap{ font-size:10px; color:#9a3412; padding-top:3px; }
+    @media (hover:none) and (pointer:coarse){
+      .dothumb img{ max-width:280px; max-height:210px; }
+    }
+    body.capturing .dothumb{ display:none !important; }
+
     /* ---- check before submit ---- */
     #checkBody{ font-size:13px; }
     #checkBody table{ border-collapse:collapse; width:100%; }
@@ -459,7 +501,12 @@
       <div class="grp"><span class="lbl">Insp. Date :</span><input type="date" class="fill grow" id="inspDate"></div>
     </div>
     <div class="jobinfo-row r2">
-      <div class="grp"><span class="lbl">D/o No. :</span><input type="text" class="fill grow" id="doNo"></div>
+      <div class="grp"><span class="lbl">D/o No. :</span><span class="dobox"><input type="text" class="fill grow" id="doNo"
+        onfocus="showDoThumb()" onblur="hideDoThumb()" onclick="showDoThumb()">
+        <!-- The photographed DO, shown while the number is being typed. It is
+             absolutely positioned and dropped during capture, so the printed
+             ISO form is exactly as it was. -->
+        <span id="doThumb" class="dothumb"></span></span></div>
       <div class="grp"><span class="lbl">Description :</span>
         <span class="desc-value-wrap">
           <span class="desc-line">Angle Bar</span>
@@ -1520,6 +1567,41 @@ function confirmOutOfSpec(){
     'Cancel  = go back and correct the number');
 }
 
+/* ---------- the DO, beside its number ----------
+   Shown while the D/o No. box has focus, which is exactly when the number is
+   being read off the paper. No press, no extra step, and nothing left on the
+   form to get in the way afterwards. */
+function showDoThumb(){
+  const box = document.getElementById('doThumb');
+  if(!box || VERIFY_ROW) return;
+  const p = PHOTOS.find(x => x.label === 'DO');
+  if(!p){ box.classList.remove('show'); return; }
+  box.innerHTML = '<img src="' + p.dataUrl + '" alt="">' +
+                  '<div class="cap">Does the number match?</div>';
+  box.classList.add('show');
+}
+function hideDoThumb(){
+  /* a moment's delay, or tapping the picture would dismiss it first */
+  setTimeout(function(){
+    const box = document.getElementById('doThumb');
+    if(box) box.classList.remove('show');
+  }, 180);
+}
+
+/* ---------- when is the check screen worth showing? ----------
+   Showing it on every submit cost a press each time and taught inspectors to
+   press through it, which is the opposite of what it was for. It now appears
+   only when there is something to look at. A clean submit goes straight
+   through, exactly as it did before.
+   A missing DO photo is deliberately not in this list: the "why is there no
+   DO?" question already covers that case and asks for a reason. */
+function checkNeeded(){
+  const gap = dateGapDays();
+  if(gap !== null && (gap < 0 || gap > DATE_BACK_DAYS)) return true;
+  if(outOfSpecList().length) return true;
+  return false;
+}
+
 /* ---------- one look before anything is sent ----------
    Submitting used to be able to ask four questions in a row - date, spec,
    vendor, no-DO - and an inspector who is asked four times stops reading and
@@ -1705,7 +1787,7 @@ async function submitRecord(){
      the confirm() it replaces, so the lock has to be taken around it - without
      that, a second tap during the screen would start a second submit, which is
      the duplicate-row bug all over again. */
-  if(!SUBMITTED){
+  if(!SUBMITTED && checkNeeded()){
     SUBMITTING = true; btn.disabled = true;
     let go = false;
     try{ go = await confirmBeforeSubmit(); }
@@ -1769,6 +1851,12 @@ async function submitRecord(){
         catch(e){ throw new Error('Unexpected reply from Apps Script:\n' + t.slice(0,140)); }
       };
 
+      /* The screenshot needs nothing from the row, so make it WHILE the row
+         is in flight rather than after it. On a tablet that is about 1.7
+         seconds of every submit that used to be spent waiting twice over. */
+      const shotPromise = captureScreenshot();
+      shotPromise.catch(function(){});   /* reported where it is awaited */
+
       let res1 = await sendRow(false);
 
       /* The sheet already holds this DO against this same item. Nothing has
@@ -1810,7 +1898,7 @@ async function submitRecord(){
          the Drive folder, and the folder is named DO-first so an ISO search
          for a DO number finds the form and its documents together. */
       setSync('screenshot…');
-      const shot = await captureScreenshot();
+      const shot = await shotPromise;    /* usually finished by now */
 
       setSync('uploading image…');
       /* text/plain keeps this a simple request (no CORS preflight);
@@ -2210,6 +2298,77 @@ function setVerifyMode(on, rowNum){
     setSync('ready','ok');
   }
 }
+/* ---------- supervisor queue ----------
+   Only ever reached in verify mode, and only when the Hub opens a record with
+   "&q=1" in the address. Nothing here is on the inspector's path: Submit, the
+   Inbox row, the Drive folder and the photos are all untouched - the queue
+   simply drives the SAME verifyAndSave() the supervisor already uses, so a
+   queued signature and a hand signature are produced by identical code.
+   The PIN travels by postMessage rather than in the address, because an
+   address is bookmarked, logged and left in history. It is still checked by
+   the Apps Script on every single save; nothing here weakens that. */
+let QUEUE_MODE = false;     /* opened from the Hub's queue */
+let QUEUE_AUTO = false;     /* sign without stopping (bulk) */
+let QUEUE_PIN  = null;      /* supplied once by the Hub */
+let QUEUE_NAME = '';
+
+function queueFromUrl(){
+  const h = String(location.hash || '');
+  QUEUE_MODE = /[#&]q=1/.test(h);
+  QUEUE_AUTO = /[#&]auto=1/.test(h);
+  return QUEUE_MODE;
+}
+
+/* The Hub holds the PIN and the signature choice for the session; this asks
+   for them once the record has finished loading. */
+function queueAskHub(){
+  try{
+    if(window.opener && !window.opener.closed){
+      window.opener.postMessage({ iqc:'ready', rowNum: VERIFY_ROW }, '*');
+    }
+  }catch(e){}
+}
+
+window.addEventListener('message', function(ev){
+  const d = ev.data;
+  if(!d || d.iqc !== 'go' || !QUEUE_MODE) return;
+  QUEUE_PIN  = d.pin || null;
+  QUEUE_NAME = d.name || '';
+  QUEUE_AUTO = !!d.auto;
+  applyQueueSignature();
+});
+
+/* Put the supervisor's saved signature on the form, as pressing Sign would. */
+function applyQueueSignature(){
+  const fld = document.getElementById(SIGN_FIELD);
+  if(fld) fld.value = QUEUE_NAME;
+  const sigs = loadSigs();
+  const hit = sigs.find(s => String(s.name).trim().toLowerCase() ===
+                             String(QUEUE_NAME).trim().toLowerCase());
+  if(!hit){
+    /* No saved signature on this device for this name. Stop and say so - a
+       queue that silently signs nothing is worse than one that stops. */
+    setSync('no saved signature', 'bad');
+    alert('No saved signature for "' + QUEUE_NAME + '" on this device.\n\n' +
+          'Sign one record by hand first and tick "remember my signature", ' +
+          'then the queue can use it.');
+    queueTellHub('error');
+    return;
+  }
+  applySignature(hit.dataUrl, QUEUE_NAME);
+  const b = document.getElementById('btnVerifySave');
+  if(b) b.textContent = QUEUE_AUTO ? 'Signing…' : 'Sign & next';
+  if(QUEUE_AUTO) verifyAndSave();
+}
+
+function queueTellHub(what){
+  try{
+    if(window.opener && !window.opener.closed){
+      window.opener.postMessage({ iqc: what, rowNum: VERIFY_ROW }, '*');
+    }
+  }catch(e){}
+}
+
 /* ---------- finishing a verification ----------
    A signed record must not be signable again. The hub opens each form in its
    own tab, so the natural end is for that tab to close itself; when the
@@ -2341,8 +2500,24 @@ async function loadForVerify(rowNum){
        person signing never looks at them, and a small chip was too easy to
        miss. In verify mode the panel is view-only - no camera, no delete. */
     await loadRecordPhotos(rowNum);
-    if(VIEW_PHOTOS.length) openPhotoPanel();
-    focusSignature();
+    if(QUEUE_MODE){
+      /* Side by side instead of on top: the supervisor can read the DO and the
+         inspection at the same time, which is the only way the comparison
+         actually gets made. */
+      document.body.classList.add('docked');
+      if(VIEW_PHOTOS.length) openPhotoPanel();
+      queueAskHub();
+      /* Start at the TOP of the form, not at the signature. In the queue the
+         signature is put on automatically, so there is nothing to do down
+         there - what the supervisor has to look at is the D/o No., the date,
+         the vendor and the quantity, which are all at the top, beside the
+         photographed DO. "Sign & next" is in the fixed bar at the bottom of
+         the screen either way, so nothing is harder to reach. */
+      try{ window.scrollTo(0, 0); }catch(e){}
+    }else{
+      if(VIEW_PHOTOS.length) openPhotoPanel();
+      focusSignature();
+    }
   }catch(e){
     alert('Could not load that record: ' + e.message);
   }
@@ -2371,7 +2546,9 @@ async function verifyAndSave(){
      filled this record in, before anything is captured or written. The
      browser check is only a helpful message - the real rule is enforced
      again inside the Apps Script, so editing this file cannot bypass it. */
-  const pin = await askPin(name);
+  /* In the queue the Hub has already collected the PIN once for the whole
+     session. Everywhere else this is unchanged. */
+  const pin = QUEUE_PIN !== null ? QUEUE_PIN : await askPin(name);
   if(pin === null) return;                     /* cancelled */
   const btn  = document.getElementById('btnVerifySave');
   const u    = activeUrl();
@@ -2387,6 +2564,10 @@ async function verifyAndSave(){
         body: JSON.stringify({
           action:'verify', rowNum: VERIFY_ROW, verifiedBy: name, verifiedDate: SIGNED_DATE,
           pin: pin,
+          /* Reviewed = a person had this record in front of them. Bulk = signed
+             without being opened. Kept so the honest signatures stay provably
+             honest; it sits far right, where the Monthly Report cannot see it. */
+          method: QUEUE_AUTO ? 'Bulk' : 'Reviewed',
           screenshot: shot, capturedAt: stamp(), formName: FORM_NAME
         })
       });
@@ -2409,9 +2590,21 @@ async function verifyAndSave(){
          re-opens verify mode on a record that is already signed. */
       clearVerifyHash();
       lockVerified();
-      tellHubRefresh();
-      alert('\u2705 Verified. The signed copy has replaced the unsigned image on Drive.');
-      closeOrStay();
+      /* Exactly ONE message to the hub. In the queue that is
+         queueTellHub('verified') below; by hand it is tellHubRefresh().
+         Sending both made the queue count one record twice, advance
+         twice, and skip the next record without signing it. */
+      if(QUEUE_MODE){
+        /* no alert in the queue: it would need a press per record, which is
+           the whole thing the queue exists to remove */
+        setSync('signed', 'ok');
+        queueTellHub('verified');
+        setTimeout(function(){ try{ window.close(); }catch(e){} }, 120);
+      }else{
+        tellHubRefresh();
+        alert('\u2705 Verified. The signed copy has replaced the unsigned image on Drive.');
+        closeOrStay();
+      }
     }else{
       alert('\u26a0\ufe0f Saved, but the server did not confirm in time. Re-open the Verify list in a minute to check before signing again.');
     }
@@ -2500,6 +2693,7 @@ function autoOpenVerifyFromUrl(){
           String(location.search || '').match(/[?&]verify=(\d+)/);
   if(!m) return;
   var rowNum = Number(m[1]);
+  queueFromUrl();
   var chip = document.getElementById('chipSync');
   if(chip){ chip.textContent = 'Loading row ' + rowNum + '\u2026'; }
   setTimeout(function(){ loadForVerify(rowNum); }, 250);
