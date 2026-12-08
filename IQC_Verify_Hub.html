@@ -21,6 +21,7 @@
   .statusbar .chip.warn{ background:#b7791f; }
   .statusbar .chip.bad{ background:var(--red); }
   .statusbar .spacer{ flex:1; }
+  #hubTitle{ -webkit-user-select:none; user-select:none; -webkit-tap-highlight-color:transparent; }
   /* the supervisor buttons do not exist on the page until unlocked */
   .hidden{ display:none !important; }
   #qbar{ display:none; background:#1f3a5f; color:#fff; padding:8px 12px;
@@ -44,6 +45,13 @@
     border-bottom:1px solid #e6e6e6;
   }
   .row:last-child{ border-bottom:none; }
+  .picknote{ display:none; font-size:13px; color:#1f3a5f; background:#eef3fa;
+             border:1px solid #c9d8ec; border-radius:4px; padding:9px 12px;
+             margin:0 0 10px; }
+  .picknote.show{ display:block; }
+  .picknote a{ color:#1f3a5f; }
+  /* a tick box big enough to hit with a thumb on the tablet */
+  .row input.pick{ width:20px; height:20px; flex:0 0 auto; margin:0; }
   .row:hover{ background:#fafafa; }
   .row .main{ flex:1; min-width:0; }
   .row .t1{ font-size:14px; font-weight:bold; margin:0; }
@@ -124,9 +132,7 @@
 <body>
 
 <div class="statusbar">
-  <b id="hubTitle" onmousedown="armUnlock()" ontouchstart="armUnlock()"
-     onmouseup="cancelUnlock()" ontouchend="cancelUnlock()"
-     onmouseleave="cancelUnlock()">IQC VERIFY</b>
+  <b id="hubTitle" onclick="tapUnlock()">IQC VERIFY</b>
   <span class="chip" id="chipCount">loading…</span>
   <span class="chip" id="chipState">connecting…</span>
   <span class="spacer"></span>
@@ -144,6 +150,13 @@
 <div class="wrap">
   <h1>Pending verification</h1>
   <p class="sub" id="sub">Records submitted by IQC and waiting for a supervisor signature.</p>
+  <!-- only ever shown once the hidden mode is unlocked -->
+  <p id="picknote" class="picknote">
+    Tick the records you want to sign, then press <b>Sign queue</b> or
+    <b>Sign all</b>. Tick nothing and it does every pending record.
+    <a href="#" onclick="pickAll(true);return false;">Tick all</a> &middot;
+    <a href="#" onclick="pickAll(false);return false;">Tick none</a>
+  </p>
   <div class="card" id="list"><div class="empty">Loading…</div></div>
   <p class="note">
     Click <b>Open</b> and the correct inspection form opens with that record already loaded and locked.
@@ -271,29 +284,43 @@ const FORM_FILES = {
    supervisor does by hand - it opens each record, the form signs it with the
    form's own code, and the Apps Script checks the PIN on every save exactly as
    before. The only thing saved differently is a note of HOW it was signed. */
-const UNLOCK_CODE = 'eon2027';     /* change this line to change the password */
-let UNLOCKED = false, UNLOCK_T = null;
+/* ===================== THE PASSWORD =====================
+   To change it, edit the word between the quotes on the next line, save the
+   file, and copy it over the other copies of this page. Nothing else needs
+   changing. Keep the quotes. */
+const UNLOCK_CODE = 'eon2027';
+/* ======================================================== */
 
-/* Long-press the "IQC VERIFY" title for 3 seconds to be asked for the code. */
-function armUnlock(){
+let UNLOCKED = false, TAPS = 0, TAP_T = null;
+const TAP_GAP_MS = 1200;   /* how long a tap waits for the next one */
+
+/* Tap the words "IQC VERIFY" 5 times quickly, then type the password.
+   Quickly matters: if more than TAP_GAP_MS passes between two taps the count
+   starts again, so ordinary stray taps on the heading never add up to an
+   unlock, however many of them there are over a day. */
+function tapUnlock(){
   if(UNLOCKED) return;
-  UNLOCK_T = setTimeout(function(){
-    const c = prompt('Supervisor code:');
-    if(c === null) return;
-    if(String(c).trim() !== UNLOCK_CODE){ alert('Not correct.'); return; }
-    UNLOCKED = true;
-    document.getElementById('btnQueue').classList.remove('hidden');
-    document.getElementById('btnBulk').classList.remove('hidden');
-    render();
-  }, 3000);
+  TAPS++;
+  if(TAP_T) clearTimeout(TAP_T);
+  TAP_T = setTimeout(function(){ TAPS = 0; TAP_T = null; }, TAP_GAP_MS);
+  if(TAPS < 5) return;
+  TAPS = 0; clearTimeout(TAP_T); TAP_T = null;
+  const c = prompt('Supervisor code:');
+  if(c === null) return;
+  if(String(c).trim() !== UNLOCK_CODE){ alert('Not correct.'); return; }
+  UNLOCKED = true;
+  document.getElementById('btnQueue').classList.remove('hidden');
+  document.getElementById('btnBulk').classList.remove('hidden');
+  document.getElementById('picknote').classList.add('show');
+  render();
 }
-function cancelUnlock(){ if(UNLOCK_T){ clearTimeout(UNLOCK_T); UNLOCK_T = null; } }
 
 let Q = null;   /* {list, i, auto, pin, name, win, signed, failed} */
 
 async function startQueue(auto){
   if(!UNLOCKED) return;
-  if(!RECORDS.length){ alert('Nothing is pending.'); return; }
+  const chosen = chosenRecords();
+  if(!chosen.length){ alert('Nothing is pending.'); return; }
   const name = prompt('Your name, exactly as it is on the Supervisors tab:');
   if(name === null || !String(name).trim()) return;
   const pin = prompt('Your PIN (asked once for the whole run):');
@@ -301,11 +328,11 @@ async function startQueue(auto){
 
   if(auto){
     /* Said plainly, once, before anything is signed. */
-    if(!confirm('Sign all ' + RECORDS.length + ' pending records WITHOUT opening them?\n\n' +
+    if(!confirm('Sign ' + chosen.length + ' record(s) WITHOUT opening them?\n\n' +
                 'Each one will be recorded as signed in bulk, not reviewed.\n\n' +
                 'OK = sign all      Cancel = stop')) return;
   }
-  Q = { list: RECORDS.slice(), i: -1, handled: -1, auto: !!auto,
+  Q = { list: chosen, i: -1, handled: -1, auto: !!auto,
         pin: String(pin).trim(), name: String(name).trim(), win: null,
         signed: 0, failed: 0 };
   document.getElementById('qbar').classList.add('show');
@@ -373,6 +400,7 @@ function stopQueue(){
 
 function finishQueue(){
   const done = Q.signed, skipped = Q.failed;
+  PICKED.clear();            /* those records are signed; start clean */
   try{ if(Q.win && !Q.win.closed) Q.win.close(); }catch(e){}
   Q = null;
   document.getElementById('qbar').classList.remove('show');
@@ -513,10 +541,46 @@ function render(){
     const btn = file
       ? '<button class="open" onclick="openRecord(' + i + ')">Open</button>'
       : '<button class="open" disabled title="No matching file in this folder">Missing file</button>';
-    return '<div class="row"><div class="main"><p class="t1">' + title + '</p>' +
+    /* The tick box exists only while the hidden mode is unlocked. Locked,
+       the list is exactly the list it has always been. */
+    const pick = UNLOCKED
+      ? '<input type="checkbox" class="pick" ' + (PICKED.has(rec.rowNum) ? 'checked ' : '') +
+        'onchange="togglePick(' + rec.rowNum + ', this.checked)">'
+      : '';
+    return '<div class="row">' + pick + '<div class="main"><p class="t1">' + title + '</p>' +
            '<p class="t2">' + meta + '</p></div>' +
            '<span class="age ' + a.cls + '">' + a.label + '</span>' + btn + '</div>';
   }).join('');
+  syncPickCount();
+}
+
+/* Which records are ticked, kept by row number rather than by position. The
+   list reloads by itself every so often; keeping row numbers means a refresh
+   in the middle of choosing does not silently move or lose a tick. */
+const PICKED = new Set();
+function togglePick(rowNum, on){
+  if(on) PICKED.add(Number(rowNum)); else PICKED.delete(Number(rowNum));
+  syncPickCount();
+}
+function pickAll(on){
+  PICKED.clear();
+  if(on) RECORDS.forEach(r => PICKED.add(Number(r.rowNum)));
+  render();
+}
+/* Nothing ticked means every pending record - the same thing the buttons did
+   before ticking existed. */
+function chosenRecords(){
+  if(!PICKED.size) return RECORDS.slice();
+  return RECORDS.filter(r => PICKED.has(Number(r.rowNum)));
+}
+/* The buttons say what they are about to do, so it is never a surprise. */
+function syncPickCount(){
+  const q = document.getElementById('btnQueue'), k = document.getElementById('btnBulk');
+  if(!q || !k) return;
+  const n = chosenRecords().length;
+  const some = PICKED.size > 0;
+  q.textContent = 'Sign queue (' + (some ? n + ' ticked' : 'all ' + n) + ')';
+  k.textContent = 'Sign all (' + (some ? n + ' ticked' : 'all ' + n) + ')';
 }
 
 function openRecord(i){
