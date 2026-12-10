@@ -2138,7 +2138,14 @@ function saveSigs(a){ try{ localStorage.setItem(SIG_KEY, JSON.stringify(a)); }ca
 
 function applySignature(dataUrl, name){
   const line = document.getElementById('signline');
-  if(!line) return;
+  if(!line) return false;
+  /* A signed copy with no signature on it is worse than an unsigned one: it
+     looks approved and proves nothing. If there is no picture to put on the
+     form, the form does not count as signed and nothing is saved. */
+  if(!dataUrl || typeof dataUrl !== 'string' || dataUrl.indexOf('data:') !== 0){
+    clearSignature();
+    return false;
+  }
   SIGNED_DATE = todayDMY();
   line.querySelector('.sig-img').src = dataUrl;
   line.querySelector('.sig-name').textContent = name || '';
@@ -2146,6 +2153,7 @@ function applySignature(dataUrl, name){
   const f = document.getElementById(SIGN_FIELD);
   if(f) f.value = name || '';
   document.body.classList.add('signed');
+  return true;
 }
 function clearSignature(){
   const line = document.getElementById('signline');
@@ -2156,7 +2164,13 @@ function clearSignature(){
   line.querySelector('.sig-name').textContent = '';
   line.querySelector('.sig-date').textContent = '';
 }
-function hasSignature(){ return document.body.classList.contains('signed'); }
+function hasSignature(){
+  if(!document.body.classList.contains('signed')) return false;
+  /* Look at the form, not at a flag someone else set. */
+  const img = document.querySelector('#signline .sig-img');
+  const src = img && img.getAttribute('src');
+  return !!(src && src.indexOf('data:') === 0);
+}
 
 let _pad = null, _padCtx = null, _drawing = false, _padDirty = false;
 
@@ -2367,7 +2381,16 @@ function applyQueueSignature(){
     queueTellHub('error');
     return;
   }
-  applySignature(hit.dataUrl, QUEUE_NAME);
+  /* Saved signatures are kept as { name, url }. Reading the wrong field here
+     produced signed copies with no signature on them. */
+  if(!applySignature(hit.url || hit.dataUrl, QUEUE_NAME)){
+    setSync('signature not usable', 'bad');
+    alert('The saved signature for "' + QUEUE_NAME + '" on this device could ' +
+          'not be read.\n\nSign one record by hand to save it again, then the ' +
+          'queue can use it.');
+    queueTellHub('error');
+    return;
+  }
   const b = document.getElementById('btnVerifySave');
   if(b) b.textContent = QUEUE_AUTO ? 'Signing…' : 'Sign & next';
   if(QUEUE_AUTO) verifyAndSave();
