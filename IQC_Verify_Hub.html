@@ -31,6 +31,11 @@
   #qbar button{ background:#f2a93b; color:#2b1c00; border:0; padding:7px 14px;
                 border-radius:3px; font-weight:bold; cursor:pointer; }
   #qbar button.stop{ background:#6b7280; color:#fff; }
+  #qbar.show{ position:fixed; top:0; left:0; right:0; z-index:60; }
+  #qframe{ display:none; position:fixed; left:0; right:0; bottom:0; z-index:55;
+           background:#fff; }
+  #qframe.show{ display:block; }
+  #qframe iframe{ width:100%; height:100%; border:0; display:block; }
   .statusbar button{
     background:#333; color:#fff; border:1px solid #555; border-radius:4px;
     padding:4px 10px; font-size:12px; cursor:pointer;
@@ -146,6 +151,10 @@
 
 <div id="qbar"><span id="qtext">—</span><span class="grow"></span>
   <button class="stop" onclick="stopQueue()">Stop</button></div>
+<!-- The record itself, shown inside this page. A pop-up window can be refused
+     by the browser - the installed app refuses them - and then the queue could
+     not open anything. A panel cannot be refused. -->
+<div id="qframe"><iframe id="qiframe" title="record being signed"></iframe></div>
 
 <div class="wrap">
   <h1>Pending verification</h1>
@@ -333,7 +342,7 @@ async function startQueue(auto){
                 'OK = sign all      Cancel = stop')) return;
   }
   Q = { list: chosen, i: -1, handled: -1, auto: !!auto,
-        pin: String(pin).trim(), name: String(name).trim(), win: null,
+        pin: String(pin).trim(), name: String(name).trim(),
         signed: 0, failed: 0 };
   document.getElementById('qbar').classList.add('show');
   nextInQueue();
@@ -348,10 +357,31 @@ function nextInQueue(){
   qStatus();
   if(!file){ Q.failed++; nextInQueue(); return; }
   const target = encodeURI(file) + '#verify=' + rec.rowNum + '&q=1' + (Q.auto ? '&auto=1' : '');
-  try{ if(Q.win && !Q.win.closed) Q.win.close(); }catch(e){}
-  Q.win = window.open(target, 'iqcQueue');     /* one tab, reused */
-  if(!Q.win){ alert('Allow pop-ups for this page, then start again.'); stopQueue(); }
+  showQueuePanel(true);
+  const fr = document.getElementById('qiframe');
+  /* Each record is a fresh load of the form, exactly as pressing Open is.
+     The hash alone would not reload it, so the src is cleared first. */
+  fr.src = 'about:blank';
+  setTimeout(function(){ if(Q) fr.src = target; }, 30);
 }
+
+/* The panel sits under the queue bar and fills the rest of the window. The
+   bar's height is measured rather than guessed, so a long status line that
+   wraps onto two lines cannot hide the top of the form. */
+function showQueuePanel(on){
+  const bar = document.getElementById('qbar'), box = document.getElementById('qframe');
+  if(!bar || !box) return;
+  if(on){
+    box.classList.add('show');
+    box.style.top = bar.offsetHeight + 'px';
+  }else{
+    box.classList.remove('show');
+    try{ document.getElementById('qiframe').src = 'about:blank'; }catch(e){}
+  }
+}
+window.addEventListener('resize', function(){
+  if(Q) showQueuePanel(true);
+});
 
 function qStatus(){
   const t = document.getElementById('qtext');
@@ -365,8 +395,12 @@ window.addEventListener('message', function(ev){
   const d = ev.data;
   if(!d || !d.iqc || !Q) return;
   if(d.iqc === 'ready'){
-    /* the record has loaded and is asking for the PIN */
-    try{ Q.win.postMessage({ iqc:'go', pin: Q.pin, name: Q.name, auto: Q.auto }, '*'); }catch(e){}
+    /* The record has loaded and is asking for the PIN. Answer whoever asked,
+       so this works the same whether the record is in a panel or a window. */
+    try{
+      const to = ev.source || (document.getElementById('qiframe') || {}).contentWindow;
+      if(to) to.postMessage({ iqc:'go', pin: Q.pin, name: Q.name, auto: Q.auto }, '*');
+    }catch(e){}
     return;
   }
   if(d.iqc === 'verified' || d.iqc === 'error'){
@@ -390,7 +424,7 @@ window.addEventListener('message', function(ev){
 
 function stopQueue(){
   if(!Q) return;
-  try{ if(Q.win && !Q.win.closed) Q.win.close(); }catch(e){}
+  showQueuePanel(false);
   const done = Q.signed, skipped = Q.failed;
   Q = null;
   document.getElementById('qbar').classList.remove('show');
@@ -401,7 +435,7 @@ function stopQueue(){
 function finishQueue(){
   const done = Q.signed, skipped = Q.failed;
   PICKED.clear();            /* those records are signed; start clean */
-  try{ if(Q.win && !Q.win.closed) Q.win.close(); }catch(e){}
+  showQueuePanel(false);
   Q = null;
   document.getElementById('qbar').classList.remove('show');
   alert(done + ' record(s) signed' + (skipped ? ', ' + skipped + ' skipped' : '') + '.');

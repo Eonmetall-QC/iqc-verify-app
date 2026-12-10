@@ -2326,11 +2326,18 @@ function queueFromUrl(){
 
 /* The Hub holds the PIN and the signature choice for the session; this asks
    for them once the record has finished loading. */
+/* The Hub is either the window that opened us (pop-up) or the page we are
+   shown inside (panel). Both are reached the same way, and if there is
+   neither we are simply a normal form and say nothing. */
+function queueHubWindow(){
+  try{ if(window.opener && !window.opener.closed) return window.opener; }catch(e){}
+  try{ if(window.parent && window.parent !== window) return window.parent; }catch(e){}
+  return null;
+}
 function queueAskHub(){
   try{
-    if(window.opener && !window.opener.closed){
-      window.opener.postMessage({ iqc:'ready', rowNum: VERIFY_ROW }, '*');
-    }
+    const h = queueHubWindow();
+    if(h) h.postMessage({ iqc:'ready', rowNum: VERIFY_ROW }, '*');
   }catch(e){}
 }
 
@@ -2368,9 +2375,8 @@ function applyQueueSignature(){
 
 function queueTellHub(what){
   try{
-    if(window.opener && !window.opener.closed){
-      window.opener.postMessage({ iqc: what, rowNum: VERIFY_ROW }, '*');
-    }
+    const h = queueHubWindow();
+    if(h) h.postMessage({ iqc: what, rowNum: VERIFY_ROW }, '*');
   }catch(e){}
 }
 
